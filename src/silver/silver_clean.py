@@ -1,0 +1,554 @@
+import os
+from dotenv import load_dotenv
+from pathlib import Path
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql.functions import *
+from pyspark.sql.types import *
+from .util import check_special_characters, clean_columnnames, trim_string_columns,check_nulls_in_column
+load_dotenv()
+
+#os.environ["PYSPARK_PYTHON"] = sys.executable
+#os.environ["PYSPARK_DRIVER_PYTHON"] = sys.executable
+
+PROJECT_ROOT = Path(os.environ["PROJECT_ROOT"])
+BRONZE_PATH = Path(os.environ["BRONZE_PATH"])
+#PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+#Bronze_PATH = PROJECT_ROOT / "data" / "bronze" / "csv"
+
+
+silver = PROJECT_ROOT / "data" / "silver" / "csv"
+silver_layer = PROJECT_ROOT / "data" / "silver" / "parquet_files"
+silver.mkdir(parents=True, exist_ok=True)
+
+# / --------------------------------------------------------------------- /
+# Creating the SparkSession to Run Pyspark.
+
+spark = (SparkSession.builder.appName("CleanPyspark")
+    .master("local[*]")
+    .getOrCreate())
+
+# / ---------------------------------------------------------------------------------- /
+#run cmd  -> python -m src.silver.silver_clean  | python -m silver.silver_clean
+# / ----------------------------------------------------------------------------------------------------------- /
+
+def patient_silver(file: Path) -> DataFrame | None:
+
+    try:
+        if file.name != "patients.csv":
+            return None
+        
+        df_patients = (
+            spark.read.format("csv")
+            .option("header", True)
+            .option("inferSchema",False)
+            .load(str(file))
+        )
+        df_patients.show(5)
+        df_patients.printSchema()
+        print(f"Rows:{df_patients.count()},Columns:{len(df_patients.columns)}")
+
+        #Approach 
+        # Normalize casing and whitespace before applying the output names.
+        #df_patients = df_patients.toDF(*[col.strip().lower().replace(" ","_")
+        #                               for col in df_patients.columns]   )
+
+        df_patients = clean_columnnames(df_patients)
+
+        df_patients = (df_patients.withColumnRenamed("name", "patient_name")
+                                  .withColumnRenamed("gender", "gender_code")
+                                  .withColumnRenamed("city","city_name")
+                                  .withColumnRenamed("state","state_name") 
+                                  .withColumn("patient_name",initcap("patient_name"))
+                                       
+                       )
+        df_patients = trim_string_columns(df_patients)
+
+        df_patients = df_patients.dropDuplicates()
+        print(f"Rows:{df_patients.count()},Columns:{len(df_patients.columns)}")
+
+        #checking the null values
+
+        null_check = df_patients.select([count(when(col(c).isNull(),1)).alias(c)
+              for c in df_patients.columns
+        ])
+        #null_check.show()
+        #df_patients.filter(col("patient_name").isNull() | col("age").isNull() | col("gender_code").isNull() | 
+         #                  col("city_name").isNull() | col("state_name").isNull()).show()
+
+        #fill the null values with "Unknown"
+
+        df_patients = df_patients.fillna(
+              {"patient_name":"Unknown",
+               "gender_code":"Unknown",
+               "city_name":"Unknown",
+               "state_name":"Unknown"                    
+              }
+        )
+        #creating the flags for age missing rows
+        #df_patients.filter(col("age").isNull()).show()
+        df_patients = df_patients.withColumn("age_available",
+                               when(col("age").isNull(),0).otherwise(1))
+
+        df_patients = df_patients.orderBy(col("patient_id").asc())
+        df_patients.show(2)
+
+        patients_pdf = df_patients.toPandas()
+        patients_pdf["age"] = patients_pdf["age"].astype("Int64")
+        patients_pdf.to_csv(silver / "patients_silver.csv", index=False)
+        print("successfully saved as csv in the silver layer!")
+
+        #patients_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet", index=False)
+        for column in df_patients.columns:
+              ab = df_patients.select(col(column)).distinct()
+              ab.show(5)
+        cd = df_patients.groupBy("city_name").count()\
+                        .filter(col("count")>1)
+        cd.show()
+
+        return df_patients
+              
+    except Exception as e:
+      print(f"Error occurred while cleaning data: {e}")
+      
+# / -------------------------------------------------------------------------- /
+
+def hospital_silver(file : Path) -> DataFrame | None:
+
+       try:        
+            if file.name != "hospitals.csv":
+                    return None
+          
+            df_hospital = (
+                            spark.read.format('csv')
+                           .option("header",True)
+                           .load(str(file))
+                           )
+
+            df_hospital.show(5)
+            df_hospital.printSchema()
+
+            row_count = df_hospital.count()
+            column_count = len(df_hospital.columns)
+
+            
+            Hospital_schema  = {
+                  "hospital_id":IntegerType(),
+                  "hospital_name":StringType(),
+                  "city":StringType()
+            }
+
+            #.Standardize the Column Names
+            df_hospital = df_hospital.toDF(*[col.strip().lower().replace(" ","_")
+                  for col in df_hospital.columns])
+
+            for column, dtype in Hospital_schema.items():
+                  df_hospital = (df_hospital
+                                 .withColumn(column,col(column).cast(dtype))
+                                 .withColumn(column,col(column).cast(dtype))
+                                 .withColumn(column,col(column).cast(dtype))
+                  )
+            df_hospital.printSchema()
+                
+            print(f"rows:{row_count} , columns:{column_count}")
+
+            #trim and standardize the columns
+            df_hospital = trim_string_columns(df_hospital)\
+                           .withColumn("city",initcap("city"))
+          
+
+            #print("checking for special characters")
+            df_hospital = check_special_characters(df_hospital)
+            
+            #hospital_pdf = df_hospital.toPandas()
+            #hospital_pdf.to_parquet(silver_layer / "hospital_silver.parquet", index=False)
+
+            df_hospital.show()
+            print("successfully saved as Parquet file")
+            return df_hospital
+       
+       except Exception as e:
+                print(f"Error occurred while cleaning data: {e}")
+
+# / ------------------------------------------------------------------------------
+
+def medications_silver(file : Path) -> DataFrame | None:
+
+     try:
+          if file.name != "medications.csv":
+                return None
+          
+          my_schema = StructType([
+                          StructField("med_id",IntegerType(),True),
+                          StructField("patient_id",IntegerType(),True),
+                          StructField("encounter_id",IntegerType(),True),
+                          StructField("medicine",StringType(),True),
+                          StructField("days",IntegerType(),True) 
+                                                          ])
+          df_medications = (
+                            spark.read.format('csv') 
+                            .option("header",True)
+                            .schema(my_schema)
+                            .load(str(file))
+                            )    
+          #trim the string columns
+          df_medications = trim_string_columns(df_medications) 
+          
+          print(f"before --> total rows:{df_medications.count()}")  
+
+          #remove duplicated rows is it contains
+          df_medications = df_medications.dropDuplicates()
+          print(f"after --> total rows:{df_medications.count()}") 
+
+          #check the null values in a dataframe 
+
+          null_check = df_medications.select([count(when(col(c).isNull(),1)).alias(c)
+                for c in df_medications.columns
+          ])
+          null_check.show()
+
+          #df_medications.filter(col("medicine").isNull() | col("days").isNull()).show()
+
+          #create flags for the null contains columns
+
+          df_medications = (df_medications
+                            .withColumn("medicine_flag",
+                                          when(col("medicine").isNull(),1).otherwise(0).cast(IntegerType()))
+                            .withColumn("days_flag",
+                                          when(col("days").isNull(),1).otherwise(0).cast(IntegerType()))        
+                              )
+
+          #saving the final file 
+          df_medications.toPandas().to_csv(str(silver/"medications_silver.csv"),index=False)
+          print("saved the csv file to the silver layer")
+
+          return df_medications
+
+     except Exception as e:
+           print(f"Error occurred while cleaning data: {e}")     
+
+# / ----------------------------------------------------------------------------------
+
+def conditions_silver(file : Path) -> DataFrame:
+    try:
+         if file.name != "conditions.csv":
+               return None
+
+         #1.Defining the Schema For the Table
+         my_schema = StructType([
+               StructField("id",IntegerType(),True),
+               StructField("patient_id",IntegerType(),True),
+               StructField("encounter_id",IntegerType(),True),
+               StructField("condition",StringType(),True),
+               StructField("status",StringType(),True)
+
+         ])
+
+         #2. Reading the Data from the Bronze file
+         df_conditions = (
+                            spark.read.format('csv')
+                            .option("header",True)
+                            .schema(my_schema)
+                            .load(str(file))
+                            )
+         df_conditions.show(5)
+         df_conditions.printSchema()
+
+         #3. Renaming the columns
+         df_conditions = (df_conditions
+                          .withColumnRenamed("id","condition_id")
+                          .withColumnRenamed("condition","diagnosis_name")
+                          .withColumnRenamed("status","treatment_status")
+                          
+             )
+         #df_conditions.show(5)
+
+         #4. check initial info
+         print("before the Cleaning Process")
+         print(f"Total Rows:{df_conditions.count()}")
+         print(df_conditions.printSchema())
+      
+         #5. remove the spaces from columns:
+         df_conditions = trim_string_columns(df_conditions)
+         
+         #6. checking null values in dataframe
+         before_count = df_conditions.count()
+        
+         null_counts = df_conditions.select([count(when(col(c).isNull(),1)).alias(c)
+                                      for c in df_conditions.columns])
+
+         null_counts.show()
+
+         #df_conditions = df_conditions.dropna()
+         #creating flags_columns for null containing columns
+         df_conditions = (df_conditions.withColumn("diagnosis_flag",
+                                                  when(col("diagnosis_name").isNull(),1)
+                                                  .otherwise(0))
+                                        .withColumn("treatment_flag",
+                                                    when(col("treatment_status").isNull(),1)
+                                                    .otherwise(0))        
+                                                        )
+         
+         
+         #8. Standardize the record into captialize
+         
+         df_conditions = (    df_conditions
+                              .withColumn("diagnosis_name",
+                                          initcap(col("diagnosis_name"))
+                              )
+                              .withColumn("diagnosis_name",
+                                          regexp_replace(col("diagnosis_name"), r"[/\-@#]", "")
+                              )
+                              .withColumn("treatment_status",
+                                          initcap(col("treatment_status"))
+                              )
+                                .withColumn("treatment_status",
+                                          regexp_replace(col("treatment_status"),r"[^a-zA-Z0-9]","")
+                              )       
+                        )                     
+        
+         df_conditions.show(5)
+         #df_conditions.filter(col("diagnosis_name").isNull() | col("treatment_status").isNull()).show()
+         
+         #df_conditions.toPandas().to_csv(str(silver/"conditions_silver.csv"),index=False)
+
+         print("Data written to csv file successfully.") 
+
+         #conditions_pdf = df_conditions.toPandas()
+         #conditions_pdf.to_parquet(silver_layer / "conditions_silver.parquet",index=False) 
+         print("successfully saved as parquet file in silver layer")   
+
+         #return conditions_pdf 
+                              
+    except Exception as e:
+            print(f"Error occurred while cleaning data: {e}")
+
+# / -------------------------------------------------------------------------------
+
+def providers_silver(file):
+
+      try:
+          if file.name != "providers.csv":
+                return None
+
+          mySchema = StructType( [StructField("doc_id",IntegerType(),True),
+                                  StructField("doctor_name",StringType(),True),
+                                  StructField("specialty",StringType(),True),
+                                  StructField("hospital_id",IntegerType(),True)] 
+                                  )
+          
+          df_providers = spark.read.format('csv')\
+                         .option("header",True)\
+                         .schema(mySchema)\
+                         .load(str(file))
+
+         
+          df_providers.show(10)
+          df_providers.printSchema()
+
+          #2. standardize the columns using our predefined clean function
+
+          df_providers = clean_columnnames(df_providers)
+
+          
+          #3.Trim the strings and remove unwanted characters from the columns
+          df_providers = trim_string_columns(df_providers)
+
+          df_providers.show(5)
+
+          print(df_providers.dtypes)
+
+          df_providers =(df_providers
+                         .withColumn("doctor_name",
+                                    regexp_replace(col("doctor_name"),r"^Dr\.",""))  
+                        )                    
+          #4. Renaming the columns in the dataframe.
+
+          df_providers = (df_providers
+                              .withColumnRenamed("doc_id","doctor_id")
+                              .withColumnRenamed("specialty","specialty_name"))
+          df_providers.show(5)
+         
+
+          df_providers.toPandas().to_csv(silver/"providers_silver.csv",index=False)
+          return df_providers
+      
+      except Exception as e:
+            print(f"Error occurred while cleaning data: {e}")
+
+# / -------------------------------------------------------------------------------
+
+def encounters_silver(file):
+
+      try:
+            if file.name != "encounters.csv":
+                  return None
+
+            #defining the schema for the DataFrame
+            MY_SCHEMA = StructType(
+                  [StructField("ENCOUNTER_ID",IntegerType(),True),
+                   StructField("PATIENT_ID",IntegerType(),True),
+                   StructField("HOSPITAL_ID",IntegerType(),True),
+                   StructField("Doc_id",IntegerType(),True),
+                   StructField("visit_date",DateType(),True),
+                   StructField("visit_type",StringType(),True),
+                   StructField("Price",DecimalType(10,2),True)
+                  ]
+            )
+
+            #2. Reading the file from bronze layer
+            df_encounters = spark.read.format('csv')\
+                              .option("header",True)\
+                              .schema(MY_SCHEMA)\
+                              .load(str(file))
+            df_encounters.show(5)
+            df_encounters.printSchema()
+
+            #3. standardize the column names
+            df_encounters = clean_columnnames(df_encounters)
+            df_encounters.show(5)
+
+            #4. trim the string columns 
+            df_encounters = trim_string_columns(df_encounters)
+            df_encounters.show(2)
+
+            #5. Renaming the column names
+            df_encounters = df_encounters.withColumnRenamed("doc_id","doctor_id")\
+                                          .withColumnRenamed("price","cost")
+
+            df_encounters.show(2)
+            # ---------------------
+            
+            Nullcheck = df_encounters.select(
+                                          [count(when(col(column).isNull(),1)).alias(column)
+                                              for column in df_encounters.columns]
+                                              )
+            Nullcheck.show()
+
+            null_columns = df_encounters.filter(
+                  col("visit_date").isNull() |
+                  col("visit_type").isNull() |
+                  col("cost").isNull() 
+                                 )
+            #null_columns.select("visit_date","visit_type","cost").show(40)
+            before = df_encounters.count()
+            #Handling the Nulls
+            df_encounters = (df_encounters
+                             .dropna(subset=["visit_date"])
+                             .fillna({"visit_type":"Unknown"})
+                             .withColumn("cost_missing_flag",when(col("cost").isNull(),1).otherwise(0))
+                             )
+            after = df_encounters.count()
+            print(before, after)
+
+            df_encounters.toPandas().to_csv(silver / "encounters_silver.csv",index=False)
+
+            return df_encounters   
+
+      except Exception as e:
+            
+            print(f"Error occurred while cleaning data: {e}")           
+
+
+# / ------------------------------------------------------------------------------ /
+
+def observations_silver(file):
+
+      try:
+            if file.name != "observations.csv":
+                  return None
+            my_schema = StructType([
+                  StructField("Obs_id",IntegerType(),True),
+                  StructField("patient_id",IntegerType(),True),
+                  StructField("encounter_id",IntegerType(),True),
+                  StructField("blood_pressure",StringType(),True),
+                  StructField("heart_rate",IntegerType(),True),
+                  StructField("temperature",DoubleType(),True)
+            ])
+            
+            df_observations = spark.read.format('csv')\
+                              .option("header",True)\
+                              .schema(my_schema)\
+                              .load(str(file))
+            df_observations.show(5)
+            df_observations.printSchema()
+
+            #2. Rename Columns
+            df_observations = df_observations.withColumnRenamed("Obs_id","observation_id")\
+                                             .withColumnRenamed("blood_pressure","bp_rating")\
+                                             .withColumnRenamed("heart_rate","heart_rate_bpm")\
+                                             .withColumnRenamed("temperature","temp_in_celcius")
+            df_observations.show(1)
+
+            #3. creating additional 2 columns using the exisiting Bp_Rating column
+            df_observations = (df_observations
+                  .withColumn("bp_rating",regexp_replace(col("bp_rating"),"-","/"))
+                  .withColumn("systolic_bp",split(col("bp_rating"),"/").getItem(0).cast(IntegerType()))
+                  .withColumn("diastolic_bp",split(col("bp_rating"),"/").getItem(1).cast(IntegerType()))
+
+            )
+            #df_observations.show(1)
+
+            #4. null checks
+            null_check = df_observations.select([
+                  count(when(col(c).isNull(),1)).alias(c)
+                  for c in df_observations.columns
+            ])
+            null_check.show()
+
+            null_col = df_observations.filter(col("bp_rating").isNull() |
+                                              col("heart_rate_bpm").isNull() |
+                                              col("temp_in_celcius").isNull() |
+                                              col("systolic_bp").isNull() |
+                                              col("diastolic_bp").isNull())
+            null_col.select("bp_rating","heart_rate_bpm","temp_in_celcius",
+                            "systolic_bp","diastolic_bp").show()
+
+            #5. fill the nulls values
+
+            df_observations = (df_observations.fillna(
+                  {"bp_rating":"Unknown"}
+            ).withColumn("heart_rate_flag",
+                         when(col("heart_rate_bpm").isNull(),1).otherwise(0))
+              .withColumn("temperate_flag",when(col("temp_in_celcius").isNull(),1).otherwise(0))
+            )
+            df_observations.show()
+
+            #6. creating Healthflags columns for fever, tachycardia, hypertension
+            df_observations = (df_observations
+                                    .withColumn("fever_flag",
+                                                when(col("temp_in_celcius")>=38,1).otherwise(0))
+                                    .withColumn("tachycardia_flag",
+                                                when(col("heart_rate_bpm")>=100,1).otherwise(0))
+                                    .withColumn("hypertension_flag",
+                                                when(
+                                                (col("systolic_bp")>=140) |
+                                                (col("diastolic_bp")>=90),1)
+                                                .otherwise(0)  )
+                              )
+            df_observations.show()
+
+            #7. saving the silver file 
+            
+            df_observations.toPandas()\
+                  .to_csv(silver / "observations_silver.csv", index=False)
+            
+            return df_observations
+
+      except Exception as e:
+            print(f"Error occurred while cleaning data: {e}")
+
+
+if __name__ == "__main__":
+    print(f"this is loc:{PROJECT_ROOT}")
+
+    for table in BRONZE_PATH.glob('*.csv'):
+        #patient_silver(table)
+        #hospital_silver(table)
+        #medications_silver(table)
+        conditions_silver(table)
+        #providers_silver(table)
+        #encounters_silver(table)
+        #observations_silver(table)
+    #test = spark.read.format("csv").option("header",True).load(r"data\silver\csv\patients_silver.csv")
+    #test.show()
+    #test.printSchema()
