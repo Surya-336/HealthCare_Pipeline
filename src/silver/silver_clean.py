@@ -317,47 +317,47 @@ def providers_silver(file):
           if file.name != "providers.csv":
                 return None
 
-          mySchema = StructType( [StructField("doc_id",IntegerType(),True),
-                                  StructField("doctor_name",StringType(),True),
-                                  StructField("specialty",StringType(),True),
-                                  StructField("hospital_id",IntegerType(),True)] 
-                                  )
-          
+  
           df_providers = spark.read.format('csv')\
                          .option("header",True)\
-                         .schema(mySchema)\
+                         .option("inferSchema",False)\
                          .load(str(file))
 
          
           df_providers.show(10)
           df_providers.printSchema()
 
-          #2. standardize the columns using our predefined clean function
+          #2. standardize the columns and define dtypes
 
           df_providers = clean_columnnames(df_providers)
 
+          df_providers = df_providers\
+            .withColumn("doc_id",col("doc_id").cast(IntegerType()))\
+            .withColumn("hospital_id",col("hospital_id").cast(IntegerType()))
+        
           
           #3.Trim the strings and remove unwanted characters from the columns
           df_providers = trim_string_columns(df_providers)
 
           df_providers =(df_providers
                          .withColumn("doctor_name",
-                                    regexp_replace(col("doctor_name"),r"Dr\.",""))  
+                                    regexp_replace(col("doctor_name"), r"(?i)^dr\.?\s*",""))  
                         )                    
           #4. Renaming the columns in the dataframe.
 
           df_providers = (df_providers
                               .withColumnRenamed("doc_id","doctor_id")
                               .withColumnRenamed("specialty","specialty_name"))
+          df_providers.printSchema()
           df_providers.show(5)
          
 
-          df_providers.toPandas().to_csv(silver/"providers_silver.csv",index=False)
-          print("Successfully saved as a csv file in silver layer")
+      #     df_providers.toPandas().to_csv(silver/"providers_silver.csv",index=False)
+      #     print("Successfully saved as a csv file in silver layer")
 
-          providers_pdf = df_providers.toPandas()
-          providers_pdf.to_parquet(silver / f"{file.stem}_silver.parquet",index=False)
-          return providers_pdf
+      #     providers_pdf = df_providers.toPandas()
+      #     providers_pdf.to_parquet(silver / f"{file.stem}_silver.parquet",index=False)
+      #     return providers_pdf
       
       except Exception as e:
             print(f"Error occurred while cleaning data: {e}")
@@ -499,14 +499,17 @@ def observations_silver(file):
             df_observations.show(5)
             df_observations.printSchema()
 
-            #2. Rename Columns
+            #2. trim and Rename Columns
+            df_observations = trim_string_columns(df_observations)
+
             df_observations = df_observations.withColumnRenamed("Obs_id","observation_id")\
                                              .withColumnRenamed("blood_pressure","bp_rating")\
                                              .withColumnRenamed("heart_rate","heart_rate_bpm")\
                                              .withColumnRenamed("temperature","temp_in_celcius")
-            df_observations.show(1)
+            
 
             #3. creating additional 2 columns using the exisiting Bp_Rating column
+
             df_observations = (df_observations
                   .withColumn("bp_rating",regexp_replace(col("bp_rating"),"-","/"))
                   .withColumn("systolic_bp",split(col("bp_rating"),"/").getItem(0).cast(IntegerType()))
@@ -518,29 +521,36 @@ def observations_silver(file):
             null_check = check_nulls_in_column(df_observations)
             null_check.show()
 
-            #5. fill the nulls values
+            #5. create flag for the nulls values columns if null 1 or 0
 
-            df_observations = (df_observations.fillna(
-                  {"bp_rating":"Unknown"}
-            ).withColumn("heart_rate_flag",
+            df_observations = (df_observations
+            .withColumn("bp_missing_flag",
+                        when(col("bp_rating").isNull(),1).otherwise(0))
+
+                .withColumn("heart_rate_flag",
                          when(col("heart_rate_bpm").isNull(),1).otherwise(0))
-              .withColumn("temperate_flag",when(col("temp_in_celcius").isNull(),1).otherwise(0))
+
+              .withColumn("temperate_flag",
+                          when(col("temp_in_celcius").isNull(),1).otherwise(0))
             )
             df_observations.show()
 
             #6. creating Healthflags columns for fever, tachycardia, hypertension
             df_observations = (df_observations
-                                    .withColumn("fever_flag",
-                                                when(col("temp_in_celcius")>=38,1).otherwise(0))
-                                    .withColumn("tachycardia_flag",
-                                                when(col("heart_rate_bpm")>=100,1).otherwise(0))
-                                    .withColumn("hypertension_flag",
-                                                when(
-                                                (col("systolic_bp")>=140) |
-                                                (col("diastolic_bp")>=90),1)
-                                                .otherwise(0)  )
+                              .withColumn("fever_flag",
+                                          when(col("temp_in_celcius")>=38,1).otherwise(0))
+
+                              .withColumn("tachycardia_flag",
+                                          when(col("heart_rate_bpm")>=100,1).otherwise(0))
+
+                              .withColumn("hypertension_flag",
+                                          when(
+                                          (col("systolic_bp")>=140) |
+                                          (col("diastolic_bp")>=90),1)
+                                          .otherwise(0)  )
                               )
             df_observations.show()
+            df_observations.printSchema()
 
             #7. saving the silver file 
             
@@ -551,23 +561,22 @@ def observations_silver(file):
             observations_pdf = df_observations.toPandas()
             observations_pdf.to_parquet(silver_layer /
                                         f"{file.stem}_silver.parquet",index=False)
+            print("Successfully saved as a parquet file")
             
-            return observations_pdf
+            #return observations_pdf
 
       except Exception as e:
             print(f"Error occurred while cleaning data: {e}")
 
 
 if __name__ == "__main__":
-    print(f"this is loc:{PROJECT_ROOT}")
-
     for table in BRONZE_PATH.glob('*.csv'):
         #patient_silver(table)
         #hospital_silver(table)
         #medications_silver(table)
         #conditions_silver(table)
-        #providers_silver(table)
-        encounters_silver(table)
+        providers_silver(table)
+        #encounters_silver(table)
         #observations_silver(table)
     #test = spark.read.format("csv").option("header",True).load(r"data\silver\csv\patients_silver.csv")
     #test.show()
