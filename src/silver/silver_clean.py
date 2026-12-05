@@ -29,7 +29,7 @@ spark = (SparkSession.builder.appName("CleanPyspark")
     .getOrCreate())
 
 # / ---------------------------------------------------------------------------------- /
-#run cmd  -> python -m src.silver.silver_clean  | python -m silver.silver_clean
+
 # / ----------------------------------------------------------------------------------------------------------- /
 
 def patient_silver(file: Path) -> DataFrame | None:
@@ -44,6 +44,7 @@ def patient_silver(file: Path) -> DataFrame | None:
             .option("inferSchema",False)
             .load(str(file))
         )
+
         df_patients.show(5)
         df_patients.printSchema()
         print(f"Rows:{df_patients.count()},Columns:{len(df_patients.columns)}")
@@ -51,7 +52,7 @@ def patient_silver(file: Path) -> DataFrame | None:
         df_patients = clean_columnnames(df_patients)
 
         df_patients = (df_patients.withColumnRenamed("name", "patient_name")
-                                  .withColumnRenamed("gender", "gender_code")
+                                  
                                   .withColumnRenamed("city","city_name")
                                   .withColumnRenamed("state","state_name") 
                                   .withColumn("patient_name",initcap("patient_name"))
@@ -62,42 +63,49 @@ def patient_silver(file: Path) -> DataFrame | None:
         df_patients = df_patients.dropDuplicates()
         print(f"Rows:{df_patients.count()},Columns:{len(df_patients.columns)}")
 
+        # ------------------------------
+
+        df_patients = df_patients.withColumn("patient_id",col("patient_id").cast(IntegerType()))\
+                                 .withColumn("age",col("age").cast(IntegerType()))
+
         #checking the null values
 
-        null_check = df_patients.select([count(when(col(c).isNull(),1)).alias(c)
-              for c in df_patients.columns
-        ])
-        #null_check.show()
+        null_check = check_nulls_in_column(df_patients)
+        null_check.show()
 
-        #fill the null values with "Unknown"
 
-        df_patients = df_patients.fillna(
-              {"patient_name":"Unknown",
-               "gender_code":"Unknown",
-               "city_name":"Unknown",
-               "state_name":"Unknown"                    
-              }
-        )
+        df_patients = df_patients.withColumn(
+                                            "gender_code",
+                                            when(col("gender") == "Male","M")
+                                            .when(col("gender") == "Female","F")
+                                            .otherwise(None)
+                                            )
+        
+        df_patients.select("gender_code").distinct().show()
         #creating the flags for age missing rows
-        #df_patients.filter(col("age").isNull()).show()
-        df_patients = df_patients.withColumn("age_available",
-                               when(col("age").isNull(),0).otherwise(1))
-
+        
+        df_patients = (df_patients
+                               .withColumn("name_missing_flag",
+                                           when(col("patient_name").isNull(),1).otherwise(0))
+                               .withColumn("age_missing_flag",
+                                          when(col("age").isNull(),1).otherwise(0))
+                                .withColumn("gender_missing_flag",
+                                            when(col("gender").isNull(),1).otherwise(0))
+                                 .withColumn("city_missing_flag",
+                                             when(col("city_name").isNull(),1).otherwise(0))
+                                  .withColumn("state_missing_flag",
+                                              when(col("state_name").isNull(),1).otherwise(0)) 
+                              )
+                               
         df_patients = df_patients.orderBy(col("patient_id").asc())
-        df_patients.show(2)
+                
 
-        patients_pdf = df_patients.toPandas()
-        patients_pdf["age"] = patients_pdf["age"].astype("Int64")
-        patients_pdf.to_csv(silver / "patients_silver.csv", index=False)
+        df_patients.toPandas().to_csv(silver / F"{file.stem}_silver.csv",index=False)
         print("successfully saved as csv in the silver layer!")
 
-        #patients_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet", index=False)
-        for column in df_patients.columns:
-              ab = df_patients.select(col(column)).distinct()
-              ab.show(5)
-        cd = df_patients.groupBy("city_name").count()\
-                        .filter(col("count")>1)
-        cd.show()
+        patients_pdf = df_patients.toPandas()
+
+        patients_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet", index=False)
 
         return df_patients
               
@@ -115,6 +123,7 @@ def hospital_silver(file : Path) -> DataFrame | None:
             df_hospital = (
                             spark.read.format('csv')
                            .option("header",True)
+                           .option("inferSchema",False)
                            .load(str(file))
                            )
 
@@ -152,12 +161,13 @@ def hospital_silver(file : Path) -> DataFrame | None:
 
             #print("checking for special characters")
             df_hospital = check_special_characters(df_hospital)
-            
-            #hospital_pdf = df_hospital.toPandas()
-            #hospital_pdf.to_parquet(silver_layer / "hospital_silver.parquet", index=False)
 
-            df_hospital.show()
+            df_hospital.toPandas().to_csv(silver/f"{file.stem}_silver.csv",index=False)
+            
+            hospital_pdf = df_hospital.toPandas()
+            hospital_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet", index=False)
             print("successfully saved as Parquet file")
+
             return df_hospital
        
        except Exception as e:
@@ -171,7 +181,7 @@ def medications_silver(file : Path) -> DataFrame | None:
           if file.name != "medications.csv":
                 return None
           
-          my_schema = StructType([
+          medications_schema = StructType([
                           StructField("med_id",IntegerType(),True),
                           StructField("patient_id",IntegerType(),True),
                           StructField("encounter_id",IntegerType(),True),
@@ -181,39 +191,39 @@ def medications_silver(file : Path) -> DataFrame | None:
           df_medications = (
                             spark.read.format('csv') 
                             .option("header",True)
-                            .schema(my_schema)
+                            .schema(medications_schema)
                             .load(str(file))
                             )    
-          #trim the string columns
-          df_medications = trim_string_columns(df_medications) 
           
-          print(f"before --> total rows:{df_medications.count()}")  
-
-          #remove duplicated rows is it contains
-          df_medications = df_medications.dropDuplicates()
-          print(f"after --> total rows:{df_medications.count()}") 
+          #trim the string columns
+          df_medications = trim_string_columns(df_medications)
 
           #check the null values in a dataframe 
 
-          null_check = df_medications.select([count(when(col(c).isNull(),1)).alias(c)
-                for c in df_medications.columns
-          ])
+          null_check = check_nulls_in_column(df_medications)
           null_check.show()
 
-          #df_medications.filter(col("medicine").isNull() | col("days").isNull()).show()
 
           #create flags for the null contains columns
 
           df_medications = (df_medications
-                            .withColumn("medicine_flag",
+                            .withColumn("medicine_missing_flag",
                                           when(col("medicine").isNull(),1).otherwise(0).cast(IntegerType()))
-                            .withColumn("days_flag",
+                            .withColumn("days_missing_flag",
                                           when(col("days").isNull(),1).otherwise(0).cast(IntegerType()))        
                               )
+
+          df_medications.show()
+          df_medications.printSchema()
+
 
           #saving the final file 
           df_medications.toPandas().to_csv(str(silver/"medications_silver.csv"),index=False)
           print("saved the csv file to the silver layer")
+
+          medications_pdf = df_medications.toPandas()
+          medications_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet",index=False)
+          print("Successfully saved as a parquet file")
 
           return df_medications
 
@@ -228,7 +238,7 @@ def conditions_silver(file : Path) -> DataFrame:
                return None
 
          #1.Defining the Schema For the Table
-         my_schema = StructType([
+         conditions_schema = StructType([
                StructField("id",IntegerType(),True),
                StructField("patient_id",IntegerType(),True),
                StructField("encounter_id",IntegerType(),True),
@@ -241,9 +251,10 @@ def conditions_silver(file : Path) -> DataFrame:
          df_conditions = (
                             spark.read.format('csv')
                             .option("header",True)
-                            .schema(my_schema)
+                            .schema(conditions_schema)
                             .load(str(file))
                             )
+         
          df_conditions.show(5)
          df_conditions.printSchema()
 
@@ -264,8 +275,7 @@ def conditions_silver(file : Path) -> DataFrame:
          df_conditions = trim_string_columns(df_conditions)
          
          #6. checking null values in dataframe   
-         null_counts = df_conditions.select([count(when(col(c).isNull(),1)).alias(c)
-                                      for c in df_conditions.columns])
+         null_counts = check_nulls_in_column(df_conditions)
 
          null_counts.show()
 
@@ -278,7 +288,7 @@ def conditions_silver(file : Path) -> DataFrame:
                                                     .otherwise(0))        
                                                         )
             
-         #8. Standardize the record into captialize
+         #8. Standardize the record into captialize and remove unwanted characters
          
          df_conditions = (    df_conditions
                               .withColumn("diagnosis_name",
@@ -300,11 +310,11 @@ def conditions_silver(file : Path) -> DataFrame:
          print("Data written to csv file successfully.") 
 
          conditions_pdf = df_conditions.toPandas()
-         conditions_pdf.to_parquet(silver_layer / "conditions_silver.parquet",index=False) 
+         conditions_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet",index=False) 
 
          print("successfully saved as parquet file in silver layer")   
 
-         return conditions_pdf 
+         return df_conditions 
                               
     except Exception as e:
             print(f"Error occurred while cleaning data: {e}")
@@ -352,12 +362,12 @@ def providers_silver(file):
           df_providers.show(5)
          
 
-      #     df_providers.toPandas().to_csv(silver/"providers_silver.csv",index=False)
-      #     print("Successfully saved as a csv file in silver layer")
+          df_providers.toPandas().to_csv(silver/f"{file.stem}_silver.csv",index=False)
+          print("Successfully saved as a csv file in silver layer")
 
-      #     providers_pdf = df_providers.toPandas()
-      #     providers_pdf.to_parquet(silver / f"{file.stem}_silver.parquet",index=False)
-      #     return providers_pdf
+          providers_pdf = df_providers.toPandas()
+          providers_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet",index=False)
+          return df_providers
       
       except Exception as e:
             print(f"Error occurred while cleaning data: {e}")
@@ -425,7 +435,6 @@ def encounters_silver(file):
                         )
             date_check.show()
 
-            df_encounters.printSchema()
 #           -------------------------------------------------------------------------            
 
             #6. Renaming the column names and replace
@@ -436,7 +445,6 @@ def encounters_silver(file):
 )
                                           
                                           
-            
             #- ----------------------------
             new_date  =  df_encounters.agg(
             #             count(when(date_value.rlike(r"^\d{2}/\d{2}/\d{4}$"), 1)).alias("dd/MM/yyyy"),
@@ -447,7 +455,7 @@ def encounters_silver(file):
             # ------------------------------
             
             Nullcheck1 = check_nulls_in_column(df_encounters)
-            #Nullcheck1.show()
+            Nullcheck1.show()
 
             #Handling the Nulls to create flag columns
 
@@ -460,20 +468,20 @@ def encounters_silver(file):
                                           when(col("visit_type").isNull(),1).otherwise(0))
                              )
             
-            df_encounters.toPandas().to_csv( silver / "encounters_silver.csv", index=False )
+            df_encounters.toPandas().to_csv( silver / f"{file.stem}_silver.csv", index=False )
             print("Successfully saved as csv file")
-            df_encounters.show(20)
 
             encounters_pdf = df_encounters.toPandas()
             encounters_pdf.to_parquet(silver_layer / 
                                      f"{file.stem}_silver.parquet",index=False)
+            
             print("Successfully saved as a parquetfile")
           
-            return encounters_pdf  
+            return df_encounters  
 
       except Exception as e:
             print(f"Error occurred while cleaning data: {e}")           
-            raise
+            
 
 # / ------------------------------------------------------------------------------ /
 
@@ -552,10 +560,10 @@ def observations_silver(file):
             df_observations.show()
             df_observations.printSchema()
 
-            #7. saving the silver file 
+            #7. saving the silver file in both csv and parquet 
             
             df_observations.toPandas()\
-                  .to_csv(silver / "observations_silver.csv", index=False)
+                  .to_csv(silver / f"{file.stem}_silver.csv", index=False)
             print("Successfully saved as csv file")
 
             observations_pdf = df_observations.toPandas()
@@ -563,7 +571,7 @@ def observations_silver(file):
                                         f"{file.stem}_silver.parquet",index=False)
             print("Successfully saved as a parquet file")
             
-            #return observations_pdf
+            return df_observations
 
       except Exception as e:
             print(f"Error occurred while cleaning data: {e}")
@@ -571,11 +579,11 @@ def observations_silver(file):
 
 if __name__ == "__main__":
     for table in BRONZE_PATH.glob('*.csv'):
-        #patient_silver(table)
+        patient_silver(table)
         #hospital_silver(table)
         #medications_silver(table)
         #conditions_silver(table)
-        providers_silver(table)
+        #providers_silver(table)
         #encounters_silver(table)
         #observations_silver(table)
     #test = spark.read.format("csv").option("header",True).load(r"data\silver\csv\patients_silver.csv")

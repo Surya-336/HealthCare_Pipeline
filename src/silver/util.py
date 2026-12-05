@@ -26,6 +26,7 @@ def clean_columnnames(df:DataFrame) -> DataFrame:
             df = df.withColumnRenamed(old_column,new_col)
       return df
 
+
 def trim_string_columns(df:DataFrame) -> DataFrame:
 
       for column,dtype in df.dtypes:
@@ -33,6 +34,7 @@ def trim_string_columns(df:DataFrame) -> DataFrame:
                   df = df.withColumn(column,trim(column))
 
       return df    
+
 
 def check_nulls_in_column(df):
 
