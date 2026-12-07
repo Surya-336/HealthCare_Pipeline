@@ -47,21 +47,37 @@ def patient_silver(file: Path) -> DataFrame | None:
 
         df_patients.show(5)
         df_patients.printSchema()
-        print(f"Rows:{df_patients.count()},Columns:{len(df_patients.columns)}")
+        #print(f"Rows:{df_patients.count()},Columns:{len(df_patients.columns)}")
 
         df_patients = clean_columnnames(df_patients)
 
-        df_patients = (df_patients.withColumnRenamed("name", "patient_name")
-                                  
+        df_patients = trim_string_columns(df_patients)
+
+        patient_schema = {
+              "patient_id":IntegerType(),
+              "name":StringType(),
+              "age":IntegerType(),
+              "gender":StringType(),
+              "city":StringType(),
+              "state":StringType()
+        }
+
+        for column, dtype in patient_schema.items():
+              df_patients = (df_patients
+                              .withColumn(column,col(column).cast(dtype))
+                              )
+        df_patients.printSchema()
+
+
+        df_patients = (df_patients.withColumnRenamed("name", "patient_name")                              
                                   .withColumnRenamed("city","city_name")
                                   .withColumnRenamed("state","state_name") 
                                   .withColumn("patient_name",initcap("patient_name"))
                                        
                        )
-        df_patients = trim_string_columns(df_patients)
-
-        df_patients = df_patients.dropDuplicates()
-        print(f"Rows:{df_patients.count()},Columns:{len(df_patients.columns)}")
+        
+        #df_patients = df_patients.dropDuplicates()
+        #print(f"Rows:{df_patients.count()},Columns:{len(df_patients.columns)}")
 
         # ------------------------------
 
@@ -81,33 +97,38 @@ def patient_silver(file: Path) -> DataFrame | None:
                                             .otherwise(None)
                                             )
         
-        df_patients.select("gender_code").distinct().show()
+        #df_patients.select("gender_code").distinct().show()
         #creating the flags for age missing rows
         
         df_patients = (df_patients
                                .withColumn("name_missing_flag",
-                                           when(col("patient_name").isNull(),1).otherwise(0))
+                                           when(col("patient_name").isNull(),1).otherwise(0)
+                                           .cast(IntegerType()))
                                .withColumn("age_missing_flag",
-                                          when(col("age").isNull(),1).otherwise(0))
+                                          when(col("age").isNull(),1).otherwise(0)
+                                          .cast(IntegerType()))
                                 .withColumn("gender_missing_flag",
-                                            when(col("gender").isNull(),1).otherwise(0))
+                                            when(col("gender").isNull(),1).otherwise(0)
+                                            .cast(IntegerType()))
                                  .withColumn("city_missing_flag",
-                                             when(col("city_name").isNull(),1).otherwise(0))
+                                             when(col("city_name").isNull(),1).otherwise(0)
+                                             .cast(IntegerType()))
                                   .withColumn("state_missing_flag",
-                                              when(col("state_name").isNull(),1).otherwise(0)) 
+                                              when(col("state_name").isNull(),1).otherwise(0)
+                                              .cast(IntegerType())) 
                               )
                                
         df_patients = df_patients.orderBy(col("patient_id").asc())
-                
-
-        df_patients.toPandas().to_csv(silver / F"{file.stem}_silver.csv",index=False)
-        print("successfully saved as csv in the silver layer!")
+        df_patients.printSchema()
 
         patients_pdf = df_patients.toPandas()
+        patients_pdf["age"] = patients_pdf["age"].astype("Int64")
+        patients_pdf.to_csv(silver / f"{file.stem}_silver.csv", index=False)
+        print("successfully saved as csv in the silver layer!")
 
         patients_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet", index=False)
 
-        return df_patients
+        return patients_pdf
               
     except Exception as e:
       print(f"Error occurred while cleaning data: {e}")
@@ -206,14 +227,20 @@ def medications_silver(file : Path) -> DataFrame | None:
 
           #create flags for the null contains columns
 
+          df_medications = df_medications.withColumn('medicine',trim(initcap('medicine')))
+          df_medications = df_medications.withColumn(
+               "days",
+               when(col("days") > 0, col("days").cast(IntegerType())).otherwise(lit(None))
+          )
           df_medications = (df_medications
                             .withColumn("medicine_missing_flag",
                                           when(col("medicine").isNull(),1).otherwise(0).cast(IntegerType()))
                             .withColumn("days_missing_flag",
-                                          when(col("days").isNull(),1).otherwise(0).cast(IntegerType()))        
+                                          when(col("days").isNull(),1).otherwise(0).cast(IntegerType()))
                               )
 
           df_medications.show()
+          df_medications.select(col('medicine')).distinct().show()
           df_medications.printSchema()
 
 
@@ -280,7 +307,8 @@ def conditions_silver(file : Path) -> DataFrame:
          null_counts.show()
 
          #creating flags_columns for null containing columns
-         df_conditions = (df_conditions.withColumn("diagnosis_flag",
+         df_conditions = (df_conditions
+                                        .withColumn("diagnosis_flag",
                                                   when(col("diagnosis_name").isNull(),1)
                                                   .otherwise(0))
                                         .withColumn("treatment_flag",
@@ -291,19 +319,18 @@ def conditions_silver(file : Path) -> DataFrame:
          #8. Standardize the record into captialize and remove unwanted characters
          
          df_conditions = (    df_conditions
+                              .withColumn('diagnosis_name',
+                                          initcap(trim(col('diagnosis_name'))))
                               .withColumn("diagnosis_name",
-                                          initcap(col("diagnosis_name"))
+                                          regexp_replace(col("diagnosis_name"), r"[^a-zA-Z ]", "")
                               )
                               .withColumn("diagnosis_name",
-                                          regexp_replace(col("diagnosis_name"), r"[/\-@#]", "")
-                              )
+                                          regexp_replace(col("diagnosis_name"), r"\s+", " "))
                               .withColumn("treatment_status",
-                                          initcap(col("treatment_status"))
-                              )
-                                .withColumn("treatment_status",
-                                          regexp_replace(col("treatment_status"),r"[^a-zA-Z0-9]","")
+                                          initcap(regexp_replace(trim(col("treatment_status")), r"[^a-zA-Z]", ""))
                               )       
-                        )                     
+                        )   
+         df_conditions.select("diagnosis_name").distinct().show()                  
          
          df_conditions.toPandas().to_csv(str(silver/"conditions_silver.csv"),index=False)
 
@@ -418,8 +445,8 @@ def encounters_silver(file):
             for column, dtype in ENCOUNTERS_SCHEMA.items():
                   if column == "visit_date":
                         parsed_date = coalesce(
-                              try_to_date(col(column), "dd/MM/yyyy"),
-                              try_to_date(col(column), "yyyy-MM-dd")
+                              try_to_date(trim(col(column)), "yyyy-MM-dd"),
+                              try_to_date(trim(col(column)), "dd/MM/yyyy")
                         )
 
                         df_encounters = df_encounters.withColumn(
@@ -441,7 +468,11 @@ def encounters_silver(file):
             df_encounters = df_encounters.withColumnRenamed("doc_id","doctor_id")\
                                           .withColumnRenamed("price","cost")\
                                           .withColumn("visit_date",date_format(col("visit_date"),"dd-MM-yyyy"))\
-                                          .withColumn("cost",bround(col("cost"), 2).cast(DecimalType(10,2))
+                                          .withColumn("visit_type",initcap(trim(col("visit_type"))))\
+                                          .withColumn("cost",
+                                                      when(col("cost") > 0, bround(col("cost"), 2))
+                                                      .otherwise(lit(None))
+                                                      .cast(DecimalType(10,2))
 )
                                           
                                           
@@ -461,12 +492,17 @@ def encounters_silver(file):
 
             df_encounters = (df_encounters
                              .withColumn("cost_missing_flag",
-                                         when(col("cost").isNull(),1).otherwise(0))
+                                         when(col("cost").isNull(),1).otherwise(0)
+                                         .cast(IntegerType()))
                              .withColumn("missing_date",
-                                         when(col("visit_date").isNull(),1).otherwise(0))
+                                         when(col("visit_date").isNull(),1).otherwise(0)
+                                         .cast(IntegerType()))
                               .withColumn("missing_visit",
-                                          when(col("visit_type").isNull(),1).otherwise(0))
+                                          when(col("visit_type").isNull(),1).otherwise(0)
+                                          .cast(IntegerType()))
                              )
+
+            df_encounters.printSchema()
             
             df_encounters.toPandas().to_csv( silver / f"{file.stem}_silver.csv", index=False )
             print("Successfully saved as csv file")
@@ -543,7 +579,19 @@ def observations_silver(file):
             )
             df_observations.show()
 
-            #6. creating Healthflags columns for fever, tachycardia, hypertension
+            #6. Remove implausible measurements before deriving health flags
+            df_observations = (df_observations
+                              .withColumn("heart_rate_bpm",
+                                          when((col("heart_rate_bpm") >= 30) &
+                                               (col("heart_rate_bpm") <= 220),
+                                               col("heart_rate_bpm")).otherwise(lit(None)))
+                              .withColumn("temp_in_celcius",
+                                          when((col("temp_in_celcius") >= 30) &
+                                               (col("temp_in_celcius") <= 45),
+                                               col("temp_in_celcius")).otherwise(lit(None)))
+                              )
+
+            #7. creating Healthflags columns for fever, tachycardia, hypertension
             df_observations = (df_observations
                               .withColumn("fever_flag",
                                           when(col("temp_in_celcius")>=38,1).otherwise(0))
@@ -579,12 +627,12 @@ def observations_silver(file):
 
 if __name__ == "__main__":
     for table in BRONZE_PATH.glob('*.csv'):
-        patient_silver(table)
+        #patient_silver(table)
         #hospital_silver(table)
         #medications_silver(table)
-        #conditions_silver(table)
+        conditions_silver(table)
         #providers_silver(table)
-        #encounters_silver(table)
+        encounters_silver(table)
         #observations_silver(table)
     #test = spark.read.format("csv").option("header",True).load(r"data\silver\csv\patients_silver.csv")
     #test.show()
