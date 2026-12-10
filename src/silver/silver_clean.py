@@ -577,8 +577,7 @@ def observations_silver(file):
               .withColumn("temperate_flag",
                           when(col("temp_in_celcius").isNull(),1).otherwise(0))
             )
-            df_observations.show()
-
+       
             #6. Remove implausible measurements before deriving health flags
             df_observations = (df_observations
                               .withColumn("heart_rate_bpm",
@@ -605,8 +604,6 @@ def observations_silver(file):
                                           (col("diastolic_bp")>=90),1)
                                           .otherwise(0)  )
                               )
-            df_observations.show()
-            df_observations.printSchema()
 
             #7. saving the silver file in both csv and parquet 
             

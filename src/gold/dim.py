@@ -1,18 +1,12 @@
-import os
 from pathlib import Path
-from dotenv import load_dotenv
-from pyspark.sql import DataFrame, SparkSession
-from configure.config import silver_parquet_path, dim_gold_layer, silver_csv_path
+from pyspark.sql import DataFrame
+from pyspark.sql.functions import *
+from configure.config import silver_parquet_path, dim_gold_layer, silver_csv_path, spark
 
-silver_path = silver_parquet_path
+
 gold_path = dim_gold_layer
-siler_csv_file = silver_csv_path
+silver_csv_file = silver_csv_path
 gold_path.mkdir(parents=True, exist_ok=True)
-spark = (SparkSession.
-         builder.
-         appName('GoldLayer')
-         .getOrCreate())
-
 
 def patient_dim_table(df: Path) -> DataFrame | None:
     try:
@@ -20,7 +14,7 @@ def patient_dim_table(df: Path) -> DataFrame | None:
             return None
 
         patients = spark.read.csv(str(df), 
-                                  header=True,inferSchema=True)
+        header=True,inferSchema=True)
         
         patients.show(5)
         patients.printSchema()
@@ -33,7 +27,9 @@ def patient_dim_table(df: Path) -> DataFrame | None:
             "state_name",
             "gender_code"
             )
-                )        
+                )   
+        
+             
         (dim_patients.toPandas()
         .to_csv(str(gold_path / "dim_patients.csv"), index=False))
         print("successfully saved")
@@ -91,9 +87,74 @@ def providers_dim_table(df: Path) -> DataFrame | None:
     except Exception as e:
         print(e)
 
+def create_dim_date(df : Path) -> DataFrame | None:
+    if df.name != "encounters_silver.csv":
+        return None
+
+    encounters = spark.read.csv(str(df), header=True, inferSchema=True)
+    dates = (
+        encounters
+        .select(
+            try_to_date(trim(col("visit_date")), "dd-MM-yyyy").alias("full_date")
+        )
+        .filter(col("full_date").isNotNull())
+    )
+
+    date_range = dates.agg(
+        min("full_date").alias("min_date"),
+        max("full_date").alias("max_date")
+    ).first()
+    if date_range["min_date"] is None or date_range["max_date"] is None:
+        raise ValueError(f"No valid visit_date values found in {df}")
+
+    dim_date = (
+        spark.range(1)
+        .select(
+            explode(
+                sequence(
+                    lit(date_range["min_date"]),
+                    lit(date_range["max_date"]),
+                    expr("INTERVAL 1 DAY")
+                )
+            ).alias("full_date")
+        )
+        .withColumn("date_key", date_format(col("full_date"), "ddMMyyyy").cast("int"))
+        .withColumn("full_date_display", date_format(col("full_date"), "MM-dd-yyyy"))
+        .withColumn("year", year(col("full_date")))
+        .withColumn("quarter", quarter(col("full_date")))
+        .withColumn("month", month(col("full_date")))
+        .withColumn("month_name", date_format(col("full_date"), "MMMM"))
+        .withColumn("day", dayofmonth(col("full_date")))
+        .withColumn("day_of_week", dayofweek(col("full_date")))
+        .withColumn("day_name", date_format(col("full_date"), "EEEE"))
+        .withColumn(
+            "is_weekend",
+            when(dayofweek(col("full_date")).isin(1, 7), 1).otherwise(0)
+        )
+        .select(
+            "date_key", "full_date", "full_date_display", "year", "quarter",
+            "month", "month_name", "day", "day_of_week", "day_name", "is_weekend"
+        )
+        .orderBy("full_date")
+    )
+
+    dim_date_pdf = dim_date.toPandas()
+
+    dim_date_pdf.to_parquet(
+        str(gold_path / "dim_date.parquet"),
+        index=False
+    )
+
+    csv_dates = dim_date_pdf.drop(columns=["full_date_display"]).copy()
+    csv_dates["full_date"] = dim_date_pdf["full_date_display"]
+    csv_dates.to_csv(gold_path / "dim_date.csv", index=False)
+    dim_date.printSchema()
+    print(f"Saved {dim_date.count()} dates to {gold_path / 'dim_date.parquet'}")
+    return dim_date
 
 if __name__ == '__main__':
-    for csv in siler_csv_file.glob('*csv'):
+    for csv in silver_csv_file.glob('*csv'):
         patient_dim_table(csv)
         hospital_dim_table(csv)
         providers_dim_table(csv)
+        create_dim_date(csv)
