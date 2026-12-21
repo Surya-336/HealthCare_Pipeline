@@ -1,7 +1,7 @@
 from pathlib import Path
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import *
-from configure.config import facts_gold_layer, silver_csv_path, spark
+from configure.config import facts_gold_layer, dim_gold_layer, silver_csv_path, spark
 
 
 gold_path = facts_gold_layer
@@ -18,20 +18,84 @@ def encounters_fact_table(df : Path) -> DataFrame | None:
 
     encounters.show()
     encounters.printSchema()
-   
-    fact_encounters = (encounters
-                       .select(
-        "encounter_id","patient_id",
-        "hospital_id",
-        "doctor_id","visit_date",
-        "visit_type","cost"
-    ).dropDuplicates(subset=["encounter_id"]) )
+
+    encounters = encounters.withColumn(
+        "date_key",
+        date_format(
+            try_to_date(trim(col("visit_date")), "dd-MM-yyyy"),
+            "yyyyMMdd"
+        ).cast("int")
+    )
+
+    patient_dim = spark.read.csv(
+        str(dim_gold_layer / "dim_patients.csv"),
+        header=True,
+        inferSchema=True
+    ).select("patient_id", "patient_key")
+
+    hospital_dim = spark.read.csv(
+        str(dim_gold_layer / "dim_hospital.csv"),
+        header=True,
+        inferSchema=True
+    ).select("hospital_id", "hospital_key")
+
+    provider_dim = spark.read.csv(
+        str(dim_gold_layer / "dim_providers.csv"),
+        header=True,
+        inferSchema=True
+    ).select("doctor_id", "doctor_key")
+
+    date_dim = spark.read.csv(
+        str(dim_gold_layer / "dim_date.csv"),
+        header=True,
+        inferSchema=True
+    ).select('date_key')
+
+    fact_encounters = (
+        encounters
+        .dropDuplicates(subset=["encounter_id"])
+
+        .join(patient_dim, on="patient_id", how="left")
+        .join(hospital_dim, on="hospital_id", how="left")
+        .join(provider_dim, on="doctor_id", how="left")
+        .join(date_dim, on='date_key', how='left')
+        
+        .select(
+            "encounter_id",
+            "patient_key",
+            "hospital_key",
+            "doctor_key",
+            "date_key",
+            "visit_type",
+            "cost"
+        )
+    )
+
+    unresolved_keys = fact_encounters.filter(
+        col("patient_key").isNull()
+        | col("hospital_key").isNull()
+        | col("doctor_key").isNull()
+    ).select("encounter_id").limit(1).collect()
+    
+    if unresolved_keys:
+        raise ValueError(
+            "Encounter references a missing patient, hospital, or provider dimension row: "
+            f"{unresolved_keys[0]['encounter_id']}"
+        )
 
     fact_encounters.show(3)
 
-    fact_encounters.toPandas().to_csv(str(facts_gold_layer / "fact_encounters.csv"),index=False)
+    fact_encounters_pdf = fact_encounters.toPandas()
+    
+    fact_encounters_pdf["date_key"] = fact_encounters_pdf["date_key"].astype("Int64")
+    fact_encounters_pdf.to_csv(
+        str(facts_gold_layer / "fact_encounters.csv"),
+        index=False
+    )
 
     print("Successfully saved to the gold layer")
+
+# / ------------------------------------------------------------------------------------------- /
 
 def observations_fact_table(df : Path) -> DataFrame | None:
 
@@ -57,6 +121,8 @@ def observations_fact_table(df : Path) -> DataFrame | None:
 
     print("Successfully returned to the Gold Layer")
 
+
+# / --------------------------------------------------------------------------------- /
 
 def medications_fact_table(df : Path) -> DataFrame | None:
 
@@ -99,7 +165,7 @@ def conditions_fact_table(df : Path) -> DataFrame | None:
 
 if __name__ == '__main__':
     for c in silver_csv_file.glob('*.csv'):
-       #encounters_fact_table(c)
+       encounters_fact_table(c)
        #observations_fact_table(c)
        #medications_fact_table(c)
-       conditions_fact_table(c)
+       #conditions_fact_table(c)
