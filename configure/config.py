@@ -1,7 +1,12 @@
 import os
 from pathlib import Path
 from pyspark.sql import DataFrame, SparkSession
+
+
+
 project_root = Path(__file__).parent.parent
+
+
 silver_csv_path = project_root / "data" / "silver" / "csv"
 silver_parquet_path = project_root / "data" / "silver" / "parquet_files"
 
