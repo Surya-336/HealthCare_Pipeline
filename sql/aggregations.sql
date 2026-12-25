@@ -1,3 +1,4 @@
+-- Active: 1797912942145@@127.0.0.1@5432@healthcare_db
 
 -- 1. Total encounters by visit type
 SELECT 
@@ -27,6 +28,7 @@ SELECT
        COUNT(*) as Total_Count
 FROM dim_patients
 GROUP BY state_name;
+
 -- 5. Hospital revenue greater than 20,000,00
 SELECT 
     h.hospital_name, 
@@ -62,3 +64,27 @@ FROM dim_patients
 WHERE age IS NOT NULL
 GROUP BY age_category
 ORDER BY MIN(age);
+
+-- 8. Count which patients have more than 3 encounters
+SELECT 
+    p.patient_id,
+    p.patient_name,
+    COUNT(e.encounter_id) AS encounter_count
+FROM 
+    dim_patients p
+JOIN fact_encounters e 
+    ON p.patient_key = e.patient_key
+GROUP BY 
+    p.patient_id, p.patient_name
+HAVING COUNT(e.encounter_id) > 3
+ORDER BY p.patient_id asc
+
+-- 9. count how many patients from South states
+select 
+    state_name,
+     COUNT(*)
+from 
+    dim_patients
+WHERE state_name 
+    IN ('Tamil Nadu', 'Kerala', 'Karnataka','Telangana')
+GROUP BY state_name
