@@ -69,7 +69,6 @@ Key analytical areas include:
 
 ## Project Structure
 
-```text
 Healthcare_Data_Pipeline/
 │
 ├── data/
@@ -79,25 +78,29 @@ Healthcare_Data_Pipeline/
 │   └── gold/
 │
 ├── src/
-│   ├── extraction/
-│   │   └── extract_api.py
+│   ├
+│   │   
 │   │
 │   ├── bronze/
-│   │   └── bronze_layer.py
+│   │   └── ingest.py
 │   │
 │   ├── silver/
-│   │   └── silver_layer.py
+│   │   └── silver_clean.py
+|   |   └── util.py
 │   │
 │   └── gold/
-│       └── gold_layer.py
-│
+│       └── dim.py
+│       └── fact.py
+|       └── validate.py
+|
+|
 ├── database/
 │   └── postgres_loader.py
 │
 ├── logs/
 ├── config/
 ├── main.py
-├── clean.py
+├── inspect_gold.py
 ├── requirements.txt
 └── README.md
 ```
