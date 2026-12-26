@@ -7,7 +7,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text, URL
+from sqlalchemy import create_engine, inspect, text, URL
 from configure.config import dim_gold_layer , facts_gold_layer
 import pandas as pd
 
@@ -52,9 +52,11 @@ def load_table(table_name):
     if table_name in dimension_tables:
         csv_path = Dim_table / f"{table_name}.csv"
         table_type = "Dimension"
+
     elif table_name in fact_tables:
         csv_path = Fact_table / f"{table_name}.csv"
         table_type = "Fact"
+        
     else:
         raise ValueError(f"Unknown table: {table_name}")
 
@@ -63,19 +65,42 @@ def load_table(table_name):
 
     df = pd.read_csv(csv_path)
 
+    
+    if "age" in df.columns:
+        df["age"] = df["age"].astype("Int64")
+        
+    if "full_date" in df.columns:
+        df["full_date"] = pd.to_datetime(df["full_date"]).dt.date
+
+
     print(f"Rows : {len(df)}")
     print(f"Columns : {len(df.columns)}")
 
     #Loading to the postgresql db
 
-    df.to_sql(
-        name = table_name,
-        con=engine,
-        schema='public',
-        if_exists='replace',
-        index=False,
-        chunksize=500
-    )
+    inspector = inspect(engine)
+    table_exists = inspector.has_table(table_name, schema="public")
+
+    if table_exists:
+        with engine.begin() as connection:
+            connection.execute(text(f'TRUNCATE TABLE public."{table_name}"'))
+        df.to_sql(
+            name=table_name,
+            con=engine,
+            schema="public",
+            if_exists="append",
+            index=False,
+            chunksize=500,
+        )
+    else:
+        df.to_sql(
+            name=table_name,
+            con=engine,
+            schema="public",
+            if_exists="replace",
+            index=False,
+            chunksize=500,
+        )
 
     print(f"{table_type}_Table {table_name} loaded successfully into PostgreSQL database.")
     

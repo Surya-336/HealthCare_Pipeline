@@ -2,7 +2,7 @@ from pathlib import Path
 from pyspark.sql import DataFrame
 from pyspark.sql.window import Window
 from pyspark.sql.functions import *
-from configure.config import silver_parquet_path, dim_gold_layer, silver_csv_path, spark
+from configure.config import  dim_gold_layer, silver_csv_path, spark
 
 
 gold_path = dim_gold_layer

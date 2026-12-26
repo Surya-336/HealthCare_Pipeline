@@ -66,7 +66,7 @@ def patient_silver(file: Path) -> DataFrame | None:
               df_patients = (df_patients
                               .withColumn(column,col(column).cast(dtype))
                               )
-        df_patients.printSchema()
+        #df_patients.printSchema()
 
 
         df_patients = (df_patients.withColumnRenamed("name", "patient_name")                              
@@ -87,7 +87,7 @@ def patient_silver(file: Path) -> DataFrame | None:
         #checking the null values
 
         null_check = check_nulls_in_column(df_patients)
-        null_check.show()
+        #null_check.show()
 
 
         df_patients = df_patients.withColumn(
@@ -123,10 +123,11 @@ def patient_silver(file: Path) -> DataFrame | None:
 
         patients_pdf = df_patients.toPandas()
         patients_pdf["age"] = patients_pdf["age"].astype("Int64")
+
         patients_pdf.to_csv(silver / f"{file.stem}_silver.csv", index=False)
         print("successfully saved as csv in the silver layer!")
 
-        patients_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet", index=False)
+        #patients_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet", index=False)
 
         return patients_pdf
               
@@ -164,6 +165,8 @@ def hospital_silver(file : Path) -> DataFrame | None:
             #.Standardize the Column Names
             df_hospital = df_hospital.toDF(*[col.strip().lower().replace(" ","_")
                   for col in df_hospital.columns])
+            if "id" in df_hospital.columns and "hospital_id" not in df_hospital.columns:
+                  df_hospital = df_hospital.withColumnRenamed("id", "hospital_id")
 
             for column, dtype in Hospital_schema.items():
                   df_hospital = (df_hospital
@@ -185,9 +188,8 @@ def hospital_silver(file : Path) -> DataFrame | None:
 
             df_hospital.toPandas().to_csv(silver/f"{file.stem}_silver.csv",index=False)
             
-            hospital_pdf = df_hospital.toPandas()
-            hospital_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet", index=False)
-            print("successfully saved as Parquet file")
+           
+            print("successfully saved as csv file")
 
             return df_hospital
        
@@ -248,9 +250,6 @@ def medications_silver(file : Path) -> DataFrame | None:
           df_medications.toPandas().to_csv(str(silver/"medications_silver.csv"),index=False)
           print("saved the csv file to the silver layer")
 
-          medications_pdf = df_medications.toPandas()
-          medications_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet",index=False)
-          print("Successfully saved as a parquet file")
 
           return df_medications
 
@@ -336,11 +335,6 @@ def conditions_silver(file : Path) -> DataFrame:
 
          print("Data written to csv file successfully.") 
 
-         conditions_pdf = df_conditions.toPandas()
-         conditions_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet",index=False) 
-
-         print("successfully saved as parquet file in silver layer")   
-
          return df_conditions 
                               
     except Exception as e:
@@ -361,12 +355,16 @@ def providers_silver(file):
                          .load(str(file))
 
          
-          df_providers.show(10)
-          df_providers.printSchema()
+          #df_providers.show(10)
+          #df_providers.printSchema()
 
           #2. standardize the columns and define dtypes
 
           df_providers = clean_columnnames(df_providers)
+          if "id" in df_providers.columns and "doc_id" not in df_providers.columns:
+                df_providers = df_providers.withColumnRenamed("id", "doc_id")
+          if "provider_name" in df_providers.columns and "doctor_name" not in df_providers.columns:
+                df_providers = df_providers.withColumnRenamed("provider_name", "doctor_name")
 
           df_providers = df_providers\
             .withColumn("doc_id",col("doc_id").cast(IntegerType()))\
@@ -392,8 +390,7 @@ def providers_silver(file):
           df_providers.toPandas().to_csv(silver/f"{file.stem}_silver.csv",index=False)
           print("Successfully saved as a csv file in silver layer")
 
-          providers_pdf = df_providers.toPandas()
-          providers_pdf.to_parquet(silver_layer / f"{file.stem}_silver.parquet",index=False)
+    
           return df_providers
       
       except Exception as e:
@@ -418,17 +415,23 @@ def encounters_silver(file):
 
             #3. standardize the column names
             df_encounters = clean_columnnames(df_encounters)
-            df_encounters.show(5)
+            if "id" in df_encounters.columns and "encounter_id" not in df_encounters.columns:
+                  df_encounters = df_encounters.withColumnRenamed("id", "encounter_id")
+            if "provider_id" in df_encounters.columns and "doc_id" not in df_encounters.columns:
+                  df_encounters = df_encounters.withColumnRenamed("provider_id", "doc_id")
+            if "cost" in df_encounters.columns and "price" not in df_encounters.columns:
+                  df_encounters = df_encounters.withColumnRenamed("cost", "price")
+           #df_encounters.show(5)
 
             #4. trim the string columns 
             df_encounters = trim_string_columns(df_encounters)
-            df_encounters.show(2)
+            #df_encounters.show(2)
             date_value = trim(col("visit_date"))
 
             df_encounters.agg(
                   count(when(date_value.rlike(r"^\d{2}/\d{2}/\d{4}$"), 1)).alias("dd/MM/yyyy"),
                   count(when(date_value.rlike(r"^\d{4}-\d{2}-\d{2}$"), 1)).alias("yyyy-MM-dd"),
-            ).show()
+            )
 
             #5. --------------------------
             ENCOUNTERS_SCHEMA = {
@@ -460,7 +463,7 @@ def encounters_silver(file):
                               count(when(date_value.rlike(r"^\d{2}/\d{2}/\d{4}$"), 1)).alias("dd/MM/yyyy"),
                               count(when(date_value.rlike(r"^\d{4}-\d{2}-\d{2}$"), 1)).alias("yyyy-MM-dd"),
                         )
-            date_check.show()
+           #date_check.show()
 
 #           -------------------------------------------------------------------------            
 
@@ -476,17 +479,10 @@ def encounters_silver(file):
 )
                                           
                                           
-            #- ----------------------------
-            new_date  =  df_encounters.agg(
-            #             count(when(date_value.rlike(r"^\d{2}/\d{2}/\d{4}$"), 1)).alias("dd/MM/yyyy"),
-            #           count(when(date_value.rlike(r"^\d{4}-\d{2}-\d{2}$"), 1)).alias("yyyy-MM-dd"),
-                         count(when(col("visit_date").rlike(r"^\d{2}-\d{2}-\d{4}$"), 1)).alias("dd-MM-yyyy")
-                        )
-            new_date.show()
             # ------------------------------
             
             Nullcheck1 = check_nulls_in_column(df_encounters)
-            Nullcheck1.show()
+            #Nullcheck1.show()
 
             #Handling the Nulls to create flag columns
 
@@ -507,11 +503,6 @@ def encounters_silver(file):
             df_encounters.toPandas().to_csv( silver / f"{file.stem}_silver.csv", index=False )
             print("Successfully saved as csv file")
 
-            encounters_pdf = df_encounters.toPandas()
-            encounters_pdf.to_parquet(silver_layer / 
-                                     f"{file.stem}_silver.parquet",index=False)
-            
-            print("Successfully saved as a parquetfile")
           
             return df_encounters  
 
@@ -611,11 +602,7 @@ def observations_silver(file):
                   .to_csv(silver / f"{file.stem}_silver.csv", index=False)
             print("Successfully saved as csv file")
 
-            observations_pdf = df_observations.toPandas()
-            observations_pdf.to_parquet(silver_layer /
-                                        f"{file.stem}_silver.parquet",index=False)
-            print("Successfully saved as a parquet file")
-            
+
             return df_observations
 
       except Exception as e:

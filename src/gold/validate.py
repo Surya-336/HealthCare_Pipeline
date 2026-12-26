@@ -18,45 +18,59 @@ FACT_PATH = facts_gold_layer
 
 def load_gold_tables(spark: SparkSession):
 
-    dimensions = {
+     dimensions = {
         "dim_patients": spark.read.csv(
             str(DIMENSION_PATH / "dim_patients.csv"),header=True,inferSchema=True
         ),
 
         "dim_hospital": spark.read.csv(
-            str(DIMENSION_PATH / "dim_hospital.csv")
+            str(DIMENSION_PATH / "dim_hospital.csv"),
+            header=True,
+            inferSchema=True
         ),
 
         "dim_providers": spark.read.csv(
-            str(DIMENSION_PATH / "dim_providers.csv")
+            str(DIMENSION_PATH / "dim_providers.csv"),
+            header=True,
+            inferSchema=True
         ),
 
         "dim_date": spark.read.csv(
-            str(DIMENSION_PATH / "dim_date.csv")
+            str(DIMENSION_PATH / "dim_date.csv"),
+            header=True,
+            inferSchema=True
         )
     }
     
-    dimensions["dim_patients"].show(5)
+  
 
-    facts = {
+     facts = {
         "fact_encounters": spark.read.csv(
-            str(FACT_PATH / "fact_encounters.csv")
+            str(FACT_PATH / "fact_encounters.csv"),
+            header=True,
+            inferSchema=True
         ),
 
         "fact_observations": spark.read.csv(
-            str(FACT_PATH / "fact_observations.csv")
+            str(FACT_PATH / "fact_observations.csv"),
+            header=True,
+            inferSchema=True
         ),
 
         "fact_medications": spark.read.csv(
-            str(FACT_PATH / "fact_medications.csv")
+            str(FACT_PATH / "fact_medications.csv"),
+            header=True,
+            inferSchema=True
         ),
 
         "fact_conditions": spark.read.csv(
-            str(FACT_PATH / "fact_conditions.csv")
+            str(FACT_PATH / "fact_conditions.csv"),
+            header=True,
+            inferSchema=True
         )
     }
 
-    return dimensions, facts
+     return dimensions, facts
 
 
 # --------------------------------------------------
@@ -128,7 +142,13 @@ def validate_dimension(
 
     #Final Result
 
-    if (null_count == 0 and duplicate_surogate == 0 and duplicate_natural == 0):
+    duplicate_surogate_count = duplicate_surogate.count()
+    duplicate_natural_count = (
+        duplicate_natural.count() if natural_key and hasattr(duplicate_natural, "count")
+        else 0
+    )
+
+    if (null_count == 0 and duplicate_surogate_count == 0 and duplicate_natural_count == 0):
         print(f"Success :{table_name}")
 
     else:
@@ -161,9 +181,10 @@ def validate_fact(
     #check for duplicate record
     
     duplicate_count = (df.groupBy(col(grain_column))
-                  .count()
-                  .filter(col('count')>1) )
-    print(f"Duplicate Records :  {duplicate_count}")
+                       .count()
+                       .filter(col("count") > 1)
+                       .count())
+    print(f"Duplicate Records : {duplicate_count}")
 
     if null_count == 0 and duplicate_count == 0:
         print(f"SUCCESS: {table_name}")
@@ -174,56 +195,24 @@ def validate_fact(
         )
     
 # --------------------------------------------------
-# 5. VALIDATE FOREIGN KEYS
-# --------------------------------------------------
-
-def validate_foreign_key(
-    fact_df: DataFrame,
-    dim_df: DataFrame,
-    fact_key: str,
-    dim_key: str,
-    fact_name: str,
-    dim_name: str
-):
-    pass
-
-# --------------------------------------------------
-# 6. GOLD LAYER VALIDATION
+# 5. GOLD LAYER VALIDATION
 # --------------------------------------------------
 
 def validate_gold_layer(spark: SparkSession):
-
     dimensions, facts = load_gold_tables(spark)
 
-    errors = []
-    pass
+    validate_dimension(dimensions["dim_patients"], "dim_patients", "patient_key", "patient_id")
+    validate_dimension(dimensions["dim_hospital"], "dim_hospital", "hospital_key", "hospital_id")
+    validate_dimension(dimensions["dim_providers"], "dim_providers", "doctor_key", "doctor_id")
+    validate_dimension(dimensions["dim_date"], "dim_date", "date_key", "full_date")
 
-    # ----------------------------------------------
-    # A. DIMENSION VALIDATION
-    # ----------------------------------------------
-
-  
-
-    # ----------------------------------------------
-    # B. FACT TABLE VALIDATION
-    # ----------------------------------------------
-
-
-    # ----------------------------------------------
-    # C. FOREIGN KEY VALIDATION
-    # ----------------------------------------------
+    validate_fact(facts["fact_encounters"], "fact_encounters", "encounter_id")
+    validate_fact(facts["fact_observations"], "fact_observations", "observation_id")
+    validate_fact(facts["fact_medications"], "fact_medications", "med_id")
+    validate_fact(facts["fact_conditions"], "fact_conditions", "condition_id")
 
   
-
-    # ----------------------------------------------
-    # D. FINAL VALIDATION REPORT
-    # ----------------------------------------------
-
 
 if __name__ == "__main__":
     spark = SparkSession.builder.appName("GoldLayerValidation").getOrCreate()
-    validate_dimension(
-        df=load_gold_tables(spark)[0]["dim_patients"],
-        table_name="dim_patients",
-        surrogate_key="patient_key"
-    )
+

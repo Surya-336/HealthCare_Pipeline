@@ -27,7 +27,7 @@ def extract_data():
 
         try:
             #extracting the data from the csv file
-            df = pd.read_csv(files)
+            df = pd.read_csv(files,dtype=str)
 
             #saving the files in the bronze folder
             bronze_file = bronze_path / files.name
@@ -42,7 +42,7 @@ def extract_data():
                 "Source_File" : files.name,
                 "Total_Records" : len(df),
                 "Total_Columns" : len(df.columns),
-                "Extraction_Time" : pd.Timestamp.now().strftime('%d-%M-%Y %H-%M-%S')   
+                "Extraction_Time" : pd.Timestamp.now().strftime('%d-%m-%Y %H-%M-%S')   
                 
                 }
             #print("MetaData Information:",metadata)
